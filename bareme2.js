@@ -61,6 +61,8 @@ function pickHole(t, h, key, label, v, holes, unit) {
 }
 function estimLevel(c, g) { const th = (c.th || [7, 15, 24]).map(numv); return g <= th[0] ? 4 : g <= th[1] ? 3 : g <= th[2] ? 2 : 1; }
 
+/* Points corrigés à la main (arrondi…) : n['o_' + clé] remplace le calcul ; vide = retour au calcul. */
+const ovr = (n, key) => { const v = n ? numv(n['o_' + key]) : null; return v; };
 function gradeV2(t, s, m, B) {
   const n = (s.notes || {})[t.id] || {}, sexOk = s.sex === 'F' || s.sex === 'G';
   const nc = n.choix === '' ? null : (n.choix || defChoix(s)), choix = B.split && B.split.options.includes(nc) ? nc : null;
@@ -78,22 +80,28 @@ function gradeV2(t, s, m, B) {
     }
   }
   const holes = [];
-  const calcs = B.calcs.map(c => { const v = calcValue(c.type, m); if (v == null) return { v, pts: null };
+  const perfAuto = perf, perfO = ovr(n, 'perf'); if (perfO != null) perf = perfO;
+  const calcs = B.calcs.map(c => { const v = calcValue(c.type, m), o = ovr(n, 'c_' + c.id); if (v == null) return { v, pts: o, auto: null, edited: o != null };
     const hp = c.type === 'estim' || c.type === 'reg_all' ? pickHole(t, rowHole(c.rowsN, v), 'c:' + c.id + ':' + Math.round(v), c.name || CALC_TYPES[c.type][0], Math.round(v), holes, 'pts') : null;
-    return { v, pts: hp != null ? hp : lookupPts(c.rowsN, v) }; });
+    const auto = hp != null ? hp : lookupPts(c.rowsN, v);
+    return { v, pts: o != null ? o : auto, auto, edited: o != null }; });
   const crits = B.crits.map(c => {
     const has = n['k_' + c.id] !== undefined && n['k_' + c.id] !== null && n['k_' + c.id] !== '';
     let level = has ? +n['k_' + c.id] : null, auto = false;
     if (level == null && c.auto && c.levels === 4 && m && m.gap != null) { const th = (c.th || [7, 15, 24]).map(numv), hl = pickHole(t, estHole(th, m.gap), 'k:' + c.id + ':' + Math.round(m.gap), (c.name || 'AFL2') + ' · écarts cumulés', Math.round(m.gap), holes, 'degré'); level = hl != null ? hl : estimLevel(c, m.gap); auto = true; }
     const sp = B.inSplit(c), max = sp ? (choix ? (c.id === B.split.a ? ma : mb) : null) : critMaxPts(c);
-    const pts = level == null ? null : sp ? (max == null ? null : level * max / c.levels) : (c.custom ? (c.ptsN[level - 1] ?? null) : level * c.maxN / c.levels);
-    return { level, auto, pts, max, sp };
+    const calc = level == null ? null : sp ? (max == null ? null : level * max / c.levels) : (c.custom ? (c.ptsN[level - 1] ?? null) : level * c.maxN / c.levels);
+    const o = ovr(n, 'k_' + c.id);
+    return { level, auto, pts: o != null ? o : calc, calc, edited: o != null, max, sp };
   });
   const parts = [B.perfRows.length ? perf : 0, ...calcs.map(x => x.pts), ...crits.map(x => x.pts)];
   const total = parts.every(v => v != null) && (!B.split || choix) ? parts.reduce((a, v) => a + v, 0) : null;
   const acquired = parts.reduce((a, v) => a + (v || 0), 0);
-  const missing = [!sexOk && 'F/G', !m && 'fiche', B.split && !choix && 'choix', ...B.crits.filter((c, i) => crits[i].level == null).map(c => c.name || 'critère')].filter(Boolean);
-  return { v2: true, B, perf, perfVal, calcs, crits, choix, total, acquired, missing, noSex: !sexOk, holes };
+  const missing = [!sexOk && perfO == null && 'F/G', !m && perfO == null && 'fiche', B.split && !choix && 'choix', ...B.crits.filter((c, i) => crits[i].pts == null).map(c => c.name || 'critère')].filter(Boolean);
+  // AFL1 = performance + calculs (régularité, estimation…) : la case à reporter dans Santorin.
+  const afl1Parts = [B.perfRows.length ? perf : 0, ...calcs.map(x => x.pts)];
+  const afl1 = afl1Parts.every(v => v != null) ? afl1Parts.reduce((a, v) => a + v, 0) : null;
+  return { v2: true, B, perf, perfAuto, perfEdited: perfO != null, perfVal, calcs, crits, choix, total, acquired, missing, noSex: !sexOk && perfO == null, holes, afl1 };
 }
 
 /* ---------- Tableau des résultats ---------- */
@@ -119,12 +127,13 @@ function v2Row(t, s, r, m, st, screen, showClass) {
   const big = (v, max) => '<span class="big">' + nf(v) + '</span>' + (max != null ? '<span class="of"> /' + nf(max) + '</span>' : '');
   let h = '<tr' + (screen && g.noSex ? ' class="nosex"' : '') + '>' + name + '<td class="fg">' + (screen ? seg('sex', [['F', 'F'], ['G', 'G']], s.sex) : (s.sex || '?')) + '</td>';
   if (B.split) h += '<td class="' + (g.choix ? 'ch' + g.choix.replace('-', '') : '') + '">' + (screen ? seg('choix', B.split.options.map(o => [o, o, chCls(o)]), g.choix) : '<b>' + (g.choix || '—') + '</b>') + '</td>';
-  if (B.perfRows.length) h += '<td class="a1">' + (g.noSex && m ? '<span class="miss">F/G ?</span>' : big(g.perf)) + '<span class="sub">' + (g.perfVal != null ? fmt(g.perfVal) : '') + '</span></td>';
-  B.calcs.forEach((c, i) => { const x = g.calcs[i]; h += '<td class="a4">' + big(x.pts) + '<span class="sub">' + (x.v != null ? round1(x.v) + ' s' : '') + '</span></td>'; });
+  const pen = (key, label, value, auto, edited) => screen ? ptsPen(s.id, t.id, key, label, value, auto, edited) : '';
+  if (B.perfRows.length) h += '<td class="a1">' + (g.noSex && m ? '<span class="miss">F/G ?</span>' : big(g.perf)) + '<span class="sub">' + (g.perfVal != null ? fmt(g.perfVal) : '') + '</span>' + pen('perf', 'Performance', g.perf, g.perfAuto, g.perfEdited) + '</td>';
+  B.calcs.forEach((c, i) => { const x = g.calcs[i]; h += '<td class="a4">' + big(x.pts) + '<span class="sub">' + (x.v != null ? round1(x.v) + ' s' : '') + '</span>' + pen('c_' + c.id, c.name || CALC_TYPES[c.type][0], x.pts, x.auto, x.edited) + '</td>'; });
   B.crits.forEach((c, i) => {
     const x = g.crits[i], cls = COMP_CLS[i % COMP_CLS.length];
     const lbl = d => { const p = x.sp ? (x.max != null ? d * x.max / c.levels : null) : (c.custom ? c.ptsN[d - 1] : d * c.maxN / c.levels); return p != null ? nf(p) + '<small>N' + d + '</small>' : 'N' + d; };
-    h += '<td class="' + cls + '">' + (screen ? seg('k_' + c.id, Array.from({ length: c.levels }, (_, k) => [k + 1, lbl(k + 1)]), x.level) : (x.level ? '<span class="deg">N' + x.level + '</span> ' + nf(x.pts) : '—')) + (x.auto ? '<span class="sub">proposé (temps)</span>' : '') + (screen && x.pts != null ? '<span class="sub">' + nf(x.pts) + ' pt(s)</span>' : '') + '</td>';
+    h += '<td class="' + cls + '">' + (screen ? seg('k_' + c.id, Array.from({ length: c.levels }, (_, k) => [k + 1, lbl(k + 1)]), x.level) : (x.level ? '<span class="deg">N' + x.level + '</span> ' + nf(x.pts) : '—')) + (x.auto ? '<span class="sub">proposé (temps)</span>' : '') + (screen && x.pts != null && !x.edited ? '<span class="sub">' + nf(x.pts) + ' pt(s)</span>' : '') + pen('k_' + c.id, c.name || 'Critère', x.pts, x.calc, x.edited) + '</td>';
   });
   h += '<td>' + (g.total != null ? '<span class="note">' + nf(g.total) + '</span>' : '<span class="of">' + nf(g.acquired) + ' acquis</span><span class="miss">manque : ' + g.missing.join(', ') + '</span>') + '</td></tr>';
   return h;
@@ -138,18 +147,23 @@ function v2Legend(B) {
   h += '</div>' + (B.split ? '<p class="sub">Répartition au choix de l’élève : ' + B.split.options.join(' · ') + ' (points max de « ' + escapeHtml(B.crits.find(c => c.id === B.split.a)?.name || '') + ' » - « ' + escapeHtml(B.crits.find(c => c.id === B.split.b)?.name || '') + ' »).</p>' : '') + '<p class="sub">Note /' + nf(B.totalMax) + '.</p></section>';
   return h;
 }
+/* Export Santorin : AFL1 (performance + régularité…), choix AFL2-AFL3, puis les points de chaque AFL et la note. */
 function v2SantorinSection(t, cid) {
   const B = bar(t.bareme), studs = state.students.filter(s => s.classId === cid).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
-  const cols = (B.split ? 1 : 0) + (B.perfRows.length ? 1 : 0) + B.calcs.length + B.crits.length + 1;
+  const hasAfl1 = B.perfRows.length || B.calcs.length, afl1Max = B.perfMax + B.calcs.reduce((a, c) => a + c.maxPts, 0);
+  const cols = (hasAfl1 ? 1 : 0) + (B.split ? 1 : 0) + B.crits.length + 1;
+  const detail = g => [B.perfRows.length ? 'perf. ' + nf(g.perf) : '', ...B.calcs.map((c, i) => (c.type === 'estim' ? 'estim. ' : 'rég. ') + nf(g.calcs[i].pts))].filter(Boolean).join(' + ');
   const rows = studs.map(s => {
     const r = latestScan(s.id, t.id), m = r ? metrics(t, r.values) : null, g = gradeV2(t, s, m, B), [nom, pre] = splitName(s.name);
-    const c = (v, cls) => '<td class="' + cls + (v == null ? ' vide' : '') + '">' + (v == null ? '' : nf(v)) + '</td>';
+    const c = (v, cls, sub) => '<td class="' + cls + (v == null ? ' vide' : '') + '">' + (v == null ? '' : nf(v)) + (sub ? '<small>' + sub + '</small>' : '') + '</td>';
     if (g.disp) return '<tr><td class="l"><b>' + escapeHtml(nom) + '</b></td><td class="l">' + escapeHtml(pre) + '</td><td colspan="' + cols + '" style="color:#5a6f85;font-weight:700">Dispensé(e)</td></tr>';
-    return '<tr><td class="l"><b>' + escapeHtml(nom) + '</b></td><td class="l">' + escapeHtml(pre) + '</td>' + (B.split ? '<td class="' + (g.choix ? 'ch' + g.choix.replace('-', '') : 'vide') + '"><b>' + (g.choix || '') + '</b></td>' : '') +
-      (B.perfRows.length ? c(g.perf, 'a1') : '') + g.calcs.map(x => c(x.pts, 'a4')).join('') + g.crits.map((x, i) => c(x.pts, COMP_CLS[i % COMP_CLS.length])).join('') + c(g.total, 'n') + '</tr>';
+    return '<tr><td class="l"><b>' + escapeHtml(nom) + '</b></td><td class="l">' + escapeHtml(pre) + '</td>' + (hasAfl1 ? c(g.afl1, 'a1 n1', B.calcs.length && g.afl1 != null ? detail(g) : '') : '') +
+      (B.split ? '<td class="' + (g.choix ? 'ch' + g.choix.replace('-', '') : 'vide') + '"><b>' + (g.choix || '') + '</b></td>' : '') +
+      g.crits.map((x, i) => c(x.pts, COMP_CLS[i % COMP_CLS.length])).join('') + c(g.total, 'n') + '</tr>';
   }).join('');
-  return '<section><h2>' + escapeHtml(className(cid)) + '</h2><table><thead><tr><th>Nom</th><th>Prénom</th>' + (B.split ? '<th>Choix</th>' : '') + (B.perfRows.length ? '<th class="a1">Performance /' + nf(B.perfMax) + '</th>' : '') +
-    B.calcs.map(c => '<th class="a4">' + escapeHtml(c.name || CALC_TYPES[c.type][0]) + '</th>').join('') + B.crits.map((c, i) => '<th class="' + COMP_CLS[i % COMP_CLS.length] + '">' + escapeHtml(c.name || 'Critère') + '</th>').join('') + '<th>Note /' + nf(B.totalMax) + '</th></tr></thead><tbody>' + rows + '</tbody></table></section>';
+  const splitHead = B.split ? 'Choix<br>' + escapeHtml((B.crits.find(c => c.id === B.split.a)?.name || '').split(/\s*·\s*/)[0]) + '-' + escapeHtml((B.crits.find(c => c.id === B.split.b)?.name || '').split(/\s*·\s*/)[0]) : '';
+  return '<section><h2>' + escapeHtml(className(cid)) + '</h2><table><thead><tr><th>Nom</th><th>Prénom</th>' + (hasAfl1 ? '<th class="a1">AFL1 /' + nf(afl1Max) + '</th>' : '') + (B.split ? '<th>' + splitHead + '</th>' : '') +
+    B.crits.map((c, i) => '<th class="' + COMP_CLS[i % COMP_CLS.length] + '">' + escapeHtml(c.name || 'Critère') + '</th>').join('') + '<th>Note /' + nf(B.totalMax) + '</th></tr></thead><tbody>' + rows + '</tbody></table></section>';
 }
 function v2CSVHead(B) { return ['Sexe', ...(B.split ? ['Choix'] : []), ...(B.perfRows.length ? ['Performance'] : []), ...B.calcs.map(c => c.name || CALC_TYPES[c.type][0]), ...B.crits.map(c => (c.name || 'Critère') + ' (niveau)'), ...B.crits.map(c => (c.name || 'Critère') + ' (points)'), 'Note /' + nf(B.totalMax)]; }
 function v2CSVRow(t, s, m) { const B = bar(t.bareme), g = gradeV2(t, s, m, B); if (g.disp) return [s.sex || '', 'dispensé']; return [s.sex || '', ...(B.split ? [g.choix || ''] : []), ...(B.perfRows.length ? [g.perf ?? ''] : []), ...g.calcs.map(x => x.pts ?? ''), ...g.crits.map(x => x.level ?? ''), ...g.crits.map(x => x.pts ?? ''), g.total ?? '']; }

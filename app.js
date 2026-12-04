@@ -65,21 +65,22 @@ function grade(t, s, m) {
   const n = (s.notes || {})[t.id] || {}, has = v => v !== undefined && v !== null && v !== '';
   const nc = n.choix === '' ? null : (n.choix || defChoix(s)), choix = CHOIX[nc] ? nc : null, [max2, max3] = choix ? CHOIX[choix] : [null, null];
   const sexOk = s.sex === 'F' || s.sex === 'G', hasReg = B.reg.length > 0;
-  const perf = m && m.best != null && sexOk ? perfPts(B, s.sex, m.best) : null;
+  const perfAuto = m && m.best != null && sexOk ? perfPts(B, s.sex, m.best) : null, perfO = ovr(n, 'perf'), perf = perfO != null ? perfO : perfAuto;
   const holes = [], hReg = hasReg && m && m.pace != null ? pickHole(t, rowHole(B.reg, m.pace), 'reg:' + Math.round(m.pace), 'Régularité', Math.round(m.pace), holes, 'pts') : null;
-  const reg = hasReg && m && m.pace != null ? (hReg != null ? hReg : regulPts(B, m.pace)) : null;
+  const regAuto = hasReg && m && m.pace != null ? (hReg != null ? hReg : regulPts(B, m.pace)) : null, regO = ovr(n, 'reg'), reg = regO != null ? regO : regAuto;
   const afl1 = perf != null && (reg != null || !hasReg) ? perf + (reg || 0) : null;
   const hEst = m && m.gap != null ? pickHole(t, estHole(B.afl2, m.gap), 'est:' + Math.round(m.gap), 'AFL2 · écarts cumulés', Math.round(m.gap), holes, 'degré') : null;
   const dEst = m && m.gap != null ? (hEst != null ? hEst : estDeg(B, m.gap)) : null;                     // AFL2 · estimer (temps) : degré 1-4
   const d2 = has(n.d2) ? +n.d2 : dEst, d2auto = !has(n.d2) && dEst != null;                       // AFL2 : un seul degré, proposé d'après les écarts cumulés
   const d3 = has(n.d3) ? +n.d3 : has(n.afl3) ? Math.round(n.afl3 * 2) : null;                    // AFL3 · rôle : degré 1-4 (prof)
-  const p2 = max2 && d2 != null ? d2 * max2 / 4 : null;
-  const p3 = max3 && d3 != null ? d3 * max3 / 4 : null;
+  const p2Auto = max2 && d2 != null ? d2 * max2 / 4 : null, p2O = ovr(n, 'p2'), p2 = p2O != null ? p2O : p2Auto;
+  const p3Auto = max3 && d3 != null ? d3 * max3 / 4 : null, p3O = ovr(n, 'p3'), p3 = p3O != null ? p3O : p3Auto;
   const total = afl1 != null && p2 != null && p3 != null ? afl1 + p2 + p3 : null;
   const acquired = [afl1, p2, p3].reduce((a, v) => a + (v || 0), 0);
   if (n.disp) return { disp: true, B, choix, max2, max3, role: '', missing: [], acquired: 0, total: null, best: m?.best, pace: m?.pace, gap: m?.gap };
-  const missing = [!s.sex && 'F/G', !m && 'fiche', !choix && 'choix', d2 == null && 'AFL2', d3 == null && 'AFL3'].filter(Boolean);
-  return { perf, reg, afl1, dEst, d2, d2auto, d3, p2, p3, max2, max3, role: n.role || '', choix, total, acquired, missing, noSex: !sexOk, B, hasReg, best: m?.best, pace: m?.pace, gap: m?.gap, holes };
+  const missing = [!s.sex && perfO == null && 'F/G', !m && perfO == null && 'fiche', !choix && 'choix', p2 == null && 'AFL2', p3 == null && 'AFL3'].filter(Boolean);
+  return { perf, reg, afl1, dEst, d2, d2auto, d3, p2, p3, max2, max3, role: n.role || '', choix, total, acquired, missing, noSex: !sexOk && perfO == null, B, hasReg, best: m?.best, pace: m?.pace, gap: m?.gap, holes,
+    auto: { perf: perfAuto, reg: regAuto, p2: p2Auto, p3: p3Auto }, edited: { perf: perfO != null, reg: regO != null, p2: p2O != null, p3: p3O != null } };
 }
 const nf = v => v == null ? '—' : String(Math.round(v * 100) / 100).replace('.', ',');
 // Choix de répartition AFL2-AFL3 déjà donné par l'élève (autre évaluation, préparation…) : repris par défaut
@@ -87,6 +88,21 @@ const nf = v => v == null ? '—' : String(Math.round(v * 100) / 100).replace('.
 function segLens(t) { const out = []; t.blocks.forEach(b => { let prev = 0; b.rows.filter(r => r.type === 'time' && !isEst(r)).forEach(r => { const d = +((r.label.match(/(\d+)\s*m\b/) || [])[1] || 0); if (d > prev) { out.push(d - prev); prev = d; } }); }); return out; }
 function segHead(t) { const L = segLens(t), u = [...new Set(L)]; if (u.length === 1) return L.length === 2 ? 'Régularité : écart entre les deux ' + u[0] + ' m' : 'Régularité : écart entre le ' + u[0] + ' m le plus rapide et le plus lent'; return 'Régularité : écart entre la fraction la plus rapide et la plus lente'; }
 function defChoix(s) { if (s.choix) return s.choix; let best = null; for (const k in (s.notes || {})) { const c = s.notes[k] && s.notes[k].choix; if (c) best = c; } return best; }
+/* Corriger à la main les points d'une case (arrondi…). Vide = on revient au calcul de l'appli. */
+function ptsPen(sid, tid, key, label, value, auto, edited) {
+  return '<button class="mini pen' + (edited ? ' edited' : '') + '" title="Modifier les points" onclick="editPts(\'' + sid + '\',\'' + tid + '\',\'' + key + '\',\'' + escapeHtml(label).replace(/'/g, '’') + '\',\'' + (auto == null ? '' : nf(auto)) + '\')">✎' + (edited ? ' modifié' : '') + '</button>' + (edited ? '<span class="sub">calcul : ' + (auto == null ? '—' : nf(auto)) + '</span>' : '');
+}
+async function editPts(sid, tid, key, label, auto) {
+  const s = state.students.find(x => x.id === sid); if (!s) return;
+  s.notes = s.notes || {}; const n = s.notes[tid] = s.notes[tid] || {};
+  const cur = n['o_' + key] ?? '';
+  const answer = prompt(label + ' : points de ' + s.name + '\n(calcul de l’appli : ' + (auto || '—') + ' ; laisse vide pour revenir au calcul)', String(cur).replace('.', ','));
+  if (answer === null) return;
+  const v = answer.trim() === '' ? null : parseFloat(answer.replace(',', '.'));
+  if (answer.trim() !== '' && !Number.isFinite(v)) return alert('Nombre non reconnu.');
+  if (v == null) delete n['o_' + key]; else n['o_' + key] = v;
+  await persist(); renderResults();
+}
 async function setNote(sid, tid, k, v) {
   const s = state.students.find(x => x.id === sid); if (!s) return;
   if (k === 'sex') s.sex = s.sex === v ? undefined : (v || undefined);
@@ -808,7 +824,7 @@ function renderResults() {
   $('progress').textContent = (nd ? nd + ' dispensé(s) · ' : '') + students.length + ' élèves · ' + validated + ' validés · ' + autoOk + ' lus sans alerte · ' + pending + ' à vérifier · ' + (students.length - validated - pending - autoOk - ndNo) + ' non scannés';
   $('validateAutoBtn').disabled = !autoOk;
 }
-const GRADE_CSS = '.gt tr.nosex td:not(.nm):not(.fg){opacity:.3;pointer-events:none}.gt tr.nosex td.fg{background:#ffe3ea}.gt tr.nosex td.nm::after{content:"Choisir F ou G pour noter";display:block;color:#e0315f;font-size:12px;font-weight:800;margin-top:4px}.gt td.nm{position:sticky;left:0;z-index:1;background:#fff;box-shadow:2px 0 0 #ece8fb}.gt{border-collapse:separate;border-spacing:0;width:100%;min-width:1000px;background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 8px 22px rgba(52,35,120,.08)}.gt th,.gt td{border-bottom:1px solid #ece8fb;border-right:1px solid #f3f0fd;padding:9px 8px;text-align:center;vertical-align:middle;font-size:14px}.gt td.nm{text-align:left;min-width:170px}.gt th{background:#f6f3ff;color:#3a3560;font-weight:750}.gt .a1{background:#eef5ff}.gt .a2{background:#ecfbf3}.gt .a3{background:#fff9e3}.gt th.a1{background:linear-gradient(135deg,#3b82f6,#60a5fa);color:#fff}.gt th.a2{background:linear-gradient(135deg,#12a36b,#34d399);color:#fff}.gt th.a3{background:linear-gradient(135deg,#f5b400,#ffd54a);color:#3a2a00}.gt th.a1s{background:#dbe9ff}.gt th.a2s{background:#d3f5e4}.gt th.a3s{background:#fff0bf}.gt .sub{font-size:11px;color:#6d6a8a;display:block;margin-top:2px}.gt .big{font-size:20px;font-weight:850;color:#1e1b3a}.gt .of{font-size:12px;color:#6d6a8a}.gt .note{font-size:24px;font-weight:900;color:#5b3ff0}.seg{display:inline-flex;border-radius:14px;overflow:hidden;background:#f1eefc;padding:3px;gap:3px}.seg button{background:#fff;color:#3a3560;border:0;padding:10px 12px;border-radius:11px;font-size:17px;font-weight:700;line-height:1.1;min-height:48px;min-width:48px;box-shadow:0 1px 2px rgba(0,0,0,.06);white-space:nowrap;display:inline-block}.seg button.on{background:linear-gradient(135deg,#6c4cf5,#9a6bff);color:#fff;box-shadow:0 4px 10px rgba(108,76,245,.35)}.seg button small{display:block;font-size:11px;font-weight:500;opacity:.75}.seg button.c62{background:#e6f0ff;color:#1d4fb8}.seg button.c44{background:#e3f8ee;color:#0f7a4b}.seg button.c26{background:#fff6d1;color:#8a6400}.seg button.c62.on{background:#3b82f6;color:#fff;box-shadow:0 4px 12px rgba(59,130,246,.45)}.seg button.c44.on{background:#22b573;color:#fff;box-shadow:0 4px 12px rgba(34,181,115,.45)}.seg button.c26.on{background:#facc15;color:#3a2a00;box-shadow:0 4px 12px rgba(250,204,21,.5)}.gt .a4{background:#e6fafb}.gt .a5{background:#ffeef4}.gt .a6{background:#f1edff}.gt th.a4{background:linear-gradient(135deg,#0ea5b7,#38d1c9);color:#fff}.gt th.a5{background:linear-gradient(135deg,#ff5c8a,#ff8fb1);color:#fff}.gt th.a6{background:linear-gradient(135deg,#6c4cf5,#9a6bff);color:#fff}.gt td.ch62{background:#dbe9ff}.gt td.ch44{background:#d3f5e4}.gt td.ch26{background:#fff1b8}.deg{display:inline-block;background:#1e1b3a;color:#fff;border-radius:8px;padding:2px 7px;font-weight:800}.miss{font-size:11px;color:#e0315f;display:block}';
+const GRADE_CSS = '.gt .pen{display:block;margin:6px auto 0;font-size:12px;padding:3px 8px}.gt .pen.edited{background:#fff1c7;border-color:#e0a800;color:#7a5600;font-weight:800}.gt tr.nosex td:not(.nm):not(.fg){opacity:.3;pointer-events:none}.gt tr.nosex td.fg{background:#ffe3ea}.gt tr.nosex td.nm::after{content:"Choisir F ou G pour noter";display:block;color:#e0315f;font-size:12px;font-weight:800;margin-top:4px}.gt td.nm{position:sticky;left:0;z-index:1;background:#fff;box-shadow:2px 0 0 #ece8fb}.gt{border-collapse:separate;border-spacing:0;width:100%;min-width:1000px;background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 8px 22px rgba(52,35,120,.08)}.gt th,.gt td{border-bottom:1px solid #ece8fb;border-right:1px solid #f3f0fd;padding:9px 8px;text-align:center;vertical-align:middle;font-size:14px}.gt td.nm{text-align:left;min-width:170px}.gt th{background:#f6f3ff;color:#3a3560;font-weight:750}.gt .a1{background:#eef5ff}.gt .a2{background:#ecfbf3}.gt .a3{background:#fff9e3}.gt th.a1{background:linear-gradient(135deg,#3b82f6,#60a5fa);color:#fff}.gt th.a2{background:linear-gradient(135deg,#12a36b,#34d399);color:#fff}.gt th.a3{background:linear-gradient(135deg,#f5b400,#ffd54a);color:#3a2a00}.gt th.a1s{background:#dbe9ff}.gt th.a2s{background:#d3f5e4}.gt th.a3s{background:#fff0bf}.gt .sub{font-size:11px;color:#6d6a8a;display:block;margin-top:2px}.gt .big{font-size:20px;font-weight:850;color:#1e1b3a}.gt .of{font-size:12px;color:#6d6a8a}.gt .note{font-size:24px;font-weight:900;color:#5b3ff0}.seg{display:inline-flex;border-radius:14px;overflow:hidden;background:#f1eefc;padding:3px;gap:3px}.seg button{background:#fff;color:#3a3560;border:0;padding:10px 12px;border-radius:11px;font-size:17px;font-weight:700;line-height:1.1;min-height:48px;min-width:48px;box-shadow:0 1px 2px rgba(0,0,0,.06);white-space:nowrap;display:inline-block}.seg button.on{background:linear-gradient(135deg,#6c4cf5,#9a6bff);color:#fff;box-shadow:0 4px 10px rgba(108,76,245,.35)}.seg button small{display:block;font-size:11px;font-weight:500;opacity:.75}.seg button.c62{background:#e6f0ff;color:#1d4fb8}.seg button.c44{background:#e3f8ee;color:#0f7a4b}.seg button.c26{background:#fff6d1;color:#8a6400}.seg button.c62.on{background:#3b82f6;color:#fff;box-shadow:0 4px 12px rgba(59,130,246,.45)}.seg button.c44.on{background:#22b573;color:#fff;box-shadow:0 4px 12px rgba(34,181,115,.45)}.seg button.c26.on{background:#facc15;color:#3a2a00;box-shadow:0 4px 12px rgba(250,204,21,.5)}.gt .a4{background:#e6fafb}.gt .a5{background:#ffeef4}.gt .a6{background:#f1edff}.gt th.a4{background:linear-gradient(135deg,#0ea5b7,#38d1c9);color:#fff}.gt th.a5{background:linear-gradient(135deg,#ff5c8a,#ff8fb1);color:#fff}.gt th.a6{background:linear-gradient(135deg,#6c4cf5,#9a6bff);color:#fff}.gt td.ch62{background:#dbe9ff}.gt td.ch44{background:#d3f5e4}.gt td.ch26{background:#fff1b8}.deg{display:inline-block;background:#1e1b3a;color:#fff;border-radius:8px;padding:2px 7px;font-weight:800}.miss{font-size:11px;color:#e0315f;display:block}';
 (() => { const st = document.createElement('style'); st.textContent = GRADE_CSS; document.head.appendChild(st); })();
 const ROLE = { P: 'Partenaire', S: 'Starter / chrono' };
 function gradeHead(B, screen) {
@@ -828,18 +844,19 @@ function gradeRow(t, s, r, m, st, screen, showClass) {
     (screen ? '<span class="sub"><span class="pill ' + (pill[st] || '') + '">' + (lab[st] || 'Non scanné') + '</span>' + (r ? ' <button class="mini" onclick="editScan(\'' + r.id + '\')">Ouvrir</button>' : '') + dispBtn + '</span>' : '') + '</td>';
   if (g.disp) return '<tr class="disp"' + '>' + name + '<td colspan="12" style="background:#eef1f5;color:#5a6f85;font-size:18px;font-weight:700">Dispensé(e)</td></tr>';
   const tot = (v, max) => '<span class="big">' + nf(v) + '</span>' + (max ? '<span class="of"> /' + max + '</span>' : '');
+  const pen = (key, label, g) => screen ? ptsPen(s.id, t.id, key, label, g[key], g.auto[key], g.edited[key]) : '';
   return '<tr' + (screen && !s.sex ? ' class="nosex"' : '') + '>' + name +
     '<td class="fg">' + (screen ? seg('sex', [['F', 'F'], ['G', 'G']], s.sex) : (s.sex || '?')) + '</td>' +
     '<td class="' + (g.choix ? 'ch' + g.choix.replace('-', '') : '') + '">' + (screen ? seg('choix', ['6-2', '4-4', '2-6'].map(k => [k, k, 'c' + k.replace('-', '')]), g.choix) : '<b>' + (g.choix || '—') + '</b>') + '</td>' +
-    '<td class="a1">' + (g.noSex && m ? '<span class="miss">F/G ?</span>' : '<b>' + nf(g.perf) + '</b>') + '<span class="sub">' + (g.best != null ? fmt(g.best) : '') + '</span></td>' +
-    '<td class="a1"><b>' + (g.hasReg ? nf(g.reg) : '<span class="of">sans</span>') + '</b><span class="sub">' + (g.pace != null ? round1(g.pace) + ' s' : '') + '</span></td>' +
+    '<td class="a1">' + (g.noSex && m ? '<span class="miss">F/G ?</span>' : '<b>' + nf(g.perf) + '</b>') + '<span class="sub">' + (g.best != null ? fmt(g.best) : '') + '</span>' + pen('perf', 'Performance', g) + '</td>' +
+    '<td class="a1"><b>' + (g.hasReg ? nf(g.reg) : '<span class="of">sans</span>') + '</b><span class="sub">' + (g.pace != null ? round1(g.pace) + ' s' : '') + '</span>' + (g.hasReg ? pen('reg', 'Régularité', g) : '') + '</td>' +
     '<td class="a1">' + tot(g.afl1, nf(g.B.afl1max)) + '</td>' +
     '<td class="a2"><b>' + (g.gap != null ? round1(g.gap) + ' s' : '—') + '</b>' + (g.dEst != null ? '<span class="sub">→ degré ' + g.dEst + '</span>' : '') + '</td>' +
     '<td class="a2">' + (screen ? degBtns('d2', g.d2, g.max2) : degTxt(g.d2, g.max2)) + (g.d2auto ? '<span class="sub">proposé (temps)</span>' : '') + '</td>' +
-    '<td class="a2">' + tot(g.p2, g.max2) + '</td>' +
+    '<td class="a2">' + tot(g.p2, g.max2) + pen('p2', 'AFL2', g) + '</td>' +
     '<td class="a3">' + (screen ? seg('role', [['P', 'Partenaire'], ['S', 'Chrono']], g.role) : (ROLE[g.role] || '—')) + '</td>' +
     '<td class="a3">' + (screen ? degBtns('d3', g.d3, g.max3) : degTxt(g.d3, g.max3)) + '</td>' +
-    '<td class="a3">' + tot(g.p3, g.max3) + '</td>' +
+    '<td class="a3">' + tot(g.p3, g.max3) + pen('p3', 'AFL3', g) + '</td>' +
     '<td>' + (g.total != null ? '<span class="note">' + nf(g.total) + '</span>' : '<span class="of">' + nf(g.acquired) + ' acquis</span><span class="miss">manque : ' + g.missing.join(', ') + '</span>') + '</td></tr>';
 }
 function splitName(full) { const tk = String(full).trim().split(/\s+/); let i = 0; while (i < tk.length - 1 && /\p{Lu}/u.test(tk[i]) && tk[i] === tk[i].toLocaleUpperCase('fr')) i++; if (i === 0) i = 1; return [tk.slice(0, i).join(' '), tk.slice(i).join(' ')]; }
@@ -919,13 +936,13 @@ function exportSantorin(tid, cid) {
   const t = tplById(tid || $('resultTpl').value); if (!t || !bar(t.bareme)) return;
   const sel = cid || $('resultClass').value, all = sel === '*', cids = all ? classesUsing(t) : [sel];
   if (!cids.length) return alert('Aucune classe n’a encore utilisé cette fiche.');
-  const css = 'body{font-family:system-ui,-apple-system,sans-serif;color:#18314c;margin:24px}h1{margin:0;color:#123d66}h2{color:#123d66;margin:28px 0 8px}p{color:#5a6f85}table{border-collapse:collapse;min-width:640px}th,td{border:1px solid #c9d6e3;padding:9px 12px;font-size:17px;text-align:center}td.l{text-align:left}th{background:#edf3fa}.a1{background:#e6f3fc}.a2{background:#edf6e4}.a3{background:#fff8d6}th.a1{background:#8cc8ef}th.a2{background:#a9cf86}th.a3{background:#f3dd5e}.ch62{background:#bcd6ff}.ch44{background:#bdf0d6}.ch26{background:#ffe98a}.n{font-weight:900;font-size:19px}.vide{background:#fde8eb!important}@media print{section+section{break-before:page}}';
+  const css = 'body{font-family:system-ui,-apple-system,sans-serif;color:#18314c;margin:24px}h1{margin:0;color:#123d66}h2{color:#123d66;margin:28px 0 8px}p{color:#5a6f85}table{border-collapse:collapse;min-width:640px}th,td{border:1px solid #c9d6e3;padding:9px 12px;font-size:17px;text-align:center}td.l{text-align:left}th{background:#edf3fa}.a1{background:#e6f3fc}.a2{background:#edf6e4}.a3{background:#fff8d6}th.a1{background:#8cc8ef}th.a2{background:#a9cf86}th.a3{background:#f3dd5e}.ch62{background:#bcd6ff}.ch44{background:#bdf0d6}.ch26{background:#ffe98a}.n{font-weight:900;font-size:19px}.n1{font-weight:900;font-size:18px}td small{display:block;color:#5a6f85;font-size:12px;font-weight:600;margin-top:2px}.vide{background:#fde8eb!important}@media print{section+section{break-before:page}}';
   const sec = bar(t.bareme).v2 ? (cid => v2SantorinSection(t, cid)) : cid => {
     const studs = state.students.filter(s => s.classId === cid).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
     const rows = studs.map(s => { const r = latestScan(s.id, t.id), m = r ? metrics(t, r.values) : null, g = grade(t, s, m), [nom, pre] = splitName(s.name), c = (v, cls) => '<td class="' + cls + (v == null ? ' vide' : '') + '">' + (v == null ? '' : nf(v)) + '</td>';
       if (g.disp) return '<tr><td class="l"><b>' + escapeHtml(nom) + '</b></td><td class="l">' + escapeHtml(pre) + '</td><td colspan="5" style="color:#5a6f85;font-weight:700">Dispensé(e)</td></tr>';
-      return '<tr><td class="l"><b>' + escapeHtml(nom) + '</b></td><td class="l">' + escapeHtml(pre) + '</td><td class="' + (g.choix ? 'ch' + g.choix.replace('-', '') : 'vide') + '"><b>' + (g.choix || '') + '</b></td>' + c(g.afl1, 'a1') + c(g.p2, 'a2') + c(g.p3, 'a3') + c(g.total, 'n') + '</tr>'; }).join('');
-    return '<section><h2>' + escapeHtml(className(cid)) + '</h2><table><thead><tr><th>Nom</th><th>Prénom</th><th>Choix AFL</th><th class="a1">AFL1 /' + nf(bar(t.bareme).afl1max) + '</th><th class="a2">AFL2</th><th class="a3">AFL3</th><th>Note /' + nf(bar(t.bareme).afl1max + 8) + '</th></tr></thead><tbody>' + rows + '</tbody></table></section>';
+      return '<tr><td class="l"><b>' + escapeHtml(nom) + '</b></td><td class="l">' + escapeHtml(pre) + '</td>' + c(g.afl1, 'a1 n1') + '<td class="' + (g.choix ? 'ch' + g.choix.replace('-', '') : 'vide') + '"><b>' + (g.choix || '') + '</b></td>' + c(g.p2, 'a2') + c(g.p3, 'a3') + c(g.total, 'n') + '</tr>'; }).join('');
+    return '<section><h2>' + escapeHtml(className(cid)) + '</h2><table><thead><tr><th>Nom</th><th>Prénom</th><th class="a1">AFL1 /' + nf(bar(t.bareme).afl1max) + '</th><th>Choix<br>AFL2-AFL3</th><th class="a2">AFL2</th><th class="a3">AFL3</th><th>Note /' + nf(bar(t.bareme).afl1max + 8) + '</th></tr></thead><tbody>' + rows + '</tbody></table></section>';
   };
   const doc = '<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Santorin — ' + escapeHtml(t.name) + '</title><style>' + css + '</style></head><body><h1>Saisie Santorin · ' + escapeHtml(t.name) + '</h1><p>Exporté le ' + new Date().toLocaleDateString('fr-FR') + ' · cases rouges = à compléter avant la saisie.</p>' + cids.map(sec).join('') + '</body></html>';
   download('santorin-' + slug(t.name) + '-' + (all ? 'toutes-classes' : slug(className(cids[0]))) + '.html', doc, 'text/html;charset=utf-8');
